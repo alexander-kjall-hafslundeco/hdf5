@@ -181,6 +181,12 @@ Fixes GitHub issue #6757.
 
    The number of source mappings in a virtual dataset's layout is read from the file and was used to size the mapping list without being checked. A corrupted file could declare a count large enough to overflow the allocation size, so a small buffer was allocated while the library still read and wrote the full number of entries, writing past the end of the buffer when the dataset was opened. The library now rejects a mapping count that would overflow the allocation or that is larger than the global heap block holding the mappings. `H5Pdecode()` likewise rejects an encoded dataset creation property list whose virtual mapping count would overflow, and no longer leaks the partially decoded mappings when decoding fails.
 
+### Fixed out-of-bounds dataset I/O with hyperslab selections that wrap around
+
+   The start, stride, count and block of a hyperslab selection were not checked for arithmetic overflow. A hyperslab whose last coordinate doesn't fit in an `hsize_t`, for example one with a block size close to 2^64, got bounds and a number of elements that wrapped around to small values. Such a selection passed the check that a selection is within the dataset's extent, and reading or writing a compact dataset with it accessed memory outside the dataset's buffer. The selection could come from `H5Sselect_hyperslab()` or `H5Scombine_hyperslab()`, or from a serialized selection in an `H5Sdecode()` buffer, a region reference or a virtual dataset mapping.
+
+   These hyperslabs are now rejected when the selection is made, and a serialized hyperslab with a block that ends before it starts is rejected when it is decoded.
+
 ### Fixed conversion of small negative floating-point values to signed integers
 
    The software floating-point to integer conversion, used for example for big-endian

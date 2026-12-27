@@ -16205,6 +16205,183 @@ test_select_hyper_serialize_scalar(void)
 
 /****************************************************************
 **
+**  test_select_hyper_overflow:
+**  A hyperslab whose last coordinate doesn't fit in an hsize_t must
+**  be rejected.  If it's accepted, its bounds and number of elements
+**  wrap around and it passes as a small selection inside the extent.
+**
+****************************************************************/
+static void
+test_select_hyper_overflow(void)
+{
+    H5_bcursor_t byte_cursor;
+    hid_t        sid     = H5I_INVALID_HID;
+    hid_t        sid2    = H5I_INVALID_HID;
+    hsize_t      dims[2] = {6, 6};
+    hsize_t      start[2], stride[2], count[2], block[2];
+    hsize_t      low[2], high[2];
+    hssize_t     npoints;
+    htri_t       valid;
+    uint8_t      irregular[4 + 4 + 4 + 4 + 4 + 4 + (4 * 4)];
+    uint8_t      regular[4 + 4 + 1 + 1 + 4 + (2 * 4 * 8)];
+    uint8_t     *w;
+    H5S_t       *space = NULL;
+    unsigned     u;
+    herr_t       ret;
+
+    /* Hyperslabs that wrap around in the second dimension.  The first
+     * one wraps in both dimensions to 4 elements with bounds (5,5)-(2,2).
+     */
+    static const struct {
+        hsize_t start[2];
+        hsize_t stride[2];
+        hsize_t count[2];
+        hsize_t block[2];
+    } bad[] = {
+        /* start + (block - 1) */
+        {{5, 5}, {1, 1}, {1, 1}, {HSIZET_MAX - 1, HSIZET_MAX - 1}},
+        {{0, 3}, {1, 1}, {1, 1}, {1, HSIZET_MAX - 1}},
+        {{0, HSIZET_MAX}, {1, 1}, {1, 1}, {1, 2}},
+        /* stride * (count - 1) */
+        {{0, 0}, {1, HSIZET_MAX / 2 + 1}, {1, 3}, {1, 1}},
+        /* stride * (count - 1) + (block - 1) */
+        {{0, 0}, {1, HSIZET_MAX / 2}, {1, 3}, {1, 3}},
+        /* start + stride * (count - 1) + (block - 1) */
+        {{0, 2}, {1, HSIZET_MAX / 2}, {1, 3}, {1, 1}},
+        /* block == stride, which is merged into a single block */
+        {{0, 1}, {1, HSIZET_MAX / 2 + 1}, {1, 2}, {1, HSIZET_MAX / 2 + 1}},
+        /* unlimited count */
+        {{0, HSIZET_MAX}, {1, 2}, {1, H5S_UNLIMITED}, {1, 2}},
+    };
+
+    TESTING("hyperslabs that extend past the largest coordinate");
+
+    sid = H5Screate_simple(2, dims, NULL);
+    CHECK(sid, H5I_INVALID_HID, "H5Screate_simple");
+
+    /* A selection to check that failed calls don't change anything */
+    start[0] = start[1] = 1;
+    count[0] = count[1] = 2;
+    ret                 = H5Sselect_hyperslab(sid, H5S_SELECT_SET, start, NULL, count, NULL);
+    CHECK(ret, FAIL, "H5Sselect_hyperslab");
+
+    for (u = 0; u < NELMTS(bad); u++) {
+        H5E_BEGIN_TRY
+        {
+            ret = H5Sselect_hyperslab(sid, H5S_SELECT_SET, bad[u].start, bad[u].stride, bad[u].count,
+                                      bad[u].block);
+        }
+        H5E_END_TRY
+        VERIFY(ret, FAIL, "H5Sselect_hyperslab");
+
+        H5E_BEGIN_TRY
+        {
+            ret = H5Sselect_hyperslab(sid, H5S_SELECT_OR, bad[u].start, bad[u].stride, bad[u].count,
+                                      bad[u].block);
+        }
+        H5E_END_TRY
+        VERIFY(ret, FAIL, "H5Sselect_hyperslab");
+
+        H5E_BEGIN_TRY
+        {
+            sid2 = H5Scombine_hyperslab(sid, H5S_SELECT_OR, bad[u].start, bad[u].stride, bad[u].count,
+                                        bad[u].block);
+        }
+        H5E_END_TRY
+        VERIFY(sid2, H5I_INVALID_HID, "H5Scombine_hyperslab");
+
+        npoints = H5Sget_select_npoints(sid);
+        VERIFY(npoints, 4, "H5Sget_select_npoints");
+    } /* end for */
+
+    /* The largest coordinate itself can be selected */
+    start[0] = 0;
+    start[1] = HSIZET_MAX - 3;
+    count[0] = count[1] = 1;
+    block[0]            = 1;
+    block[1]            = 4;
+    ret                 = H5Sselect_hyperslab(sid, H5S_SELECT_SET, start, NULL, count, block);
+    CHECK(ret, FAIL, "H5Sselect_hyperslab");
+    ret = H5Sget_select_bounds(sid, low, high);
+    CHECK(ret, FAIL, "H5Sget_select_bounds");
+    VERIFY(low[1], HSIZET_MAX - 3, "H5Sget_select_bounds");
+    VERIFY(high[1], HSIZET_MAX, "H5Sget_select_bounds");
+    valid = H5Sselect_valid(sid);
+    VERIFY(valid, false, "H5Sselect_valid");
+
+    start[1]  = 1;
+    stride[0] = 1;
+    stride[1] = HSIZET_MAX / 2;
+    count[1]  = 3;
+    block[1]  = 1;
+    ret       = H5Sselect_hyperslab(sid, H5S_SELECT_SET, start, stride, count, block);
+    CHECK(ret, FAIL, "H5Sselect_hyperslab");
+    ret = H5Sget_select_bounds(sid, low, high);
+    CHECK(ret, FAIL, "H5Sget_select_bounds");
+    VERIFY(low[1], 1, "H5Sget_select_bounds");
+    VERIFY(high[1], HSIZET_MAX, "H5Sget_select_bounds");
+
+    ret = H5Sclose(sid);
+    CHECK(ret, FAIL, "H5Sclose");
+
+    /* A serialized irregular hyperslab with one block, which ends
+     * before it starts: (5,5)-(2,2)
+     */
+    w = irregular;
+    UINT32ENCODE(w, (uint32_t)H5S_SEL_HYPERSLABS);
+    UINT32ENCODE(w, (uint32_t)H5S_HYPER_VERSION_1);
+    UINT32ENCODE(w, (uint32_t)0); /* Reserved */
+    UINT32ENCODE(w, (uint32_t)0); /* Length */
+    UINT32ENCODE(w, (uint32_t)2); /* Rank */
+    UINT32ENCODE(w, (uint32_t)1); /* Number of blocks */
+    UINT32ENCODE(w, (uint32_t)5);
+    UINT32ENCODE(w, (uint32_t)5);
+    UINT32ENCODE(w, (uint32_t)2);
+    UINT32ENCODE(w, (uint32_t)2);
+
+    ret = H5_bcursor_init(irregular, sizeof(irregular), &byte_cursor);
+    CHECK(ret, FAIL, "H5_bcursor_init");
+
+    H5E_BEGIN_TRY
+    {
+        ret = H5S_SELECT_DESERIALIZE(&space, &byte_cursor);
+    }
+    H5E_END_TRY
+    VERIFY(ret, FAIL, "H5S_SELECT_DESERIALIZE");
+    VERIFY(space, NULL, "H5S_SELECT_DESERIALIZE");
+
+    /* A serialized regular hyperslab that wraps around to the same
+     * bounds: start (5,5), stride (1,1), count (1,1), block (2^64-2,2^64-2)
+     */
+    w = regular;
+    UINT32ENCODE(w, (uint32_t)H5S_SEL_HYPERSLABS);
+    UINT32ENCODE(w, (uint32_t)H5S_HYPER_VERSION_3);
+    *w++ = H5S_HYPER_REGULAR;
+    *w++ = H5S_SELECT_INFO_ENC_SIZE_8;
+    UINT32ENCODE(w, (uint32_t)2); /* Rank */
+    for (u = 0; u < 2; u++) {
+        UINT64ENCODE(w, (uint64_t)5);              /* Start */
+        UINT64ENCODE(w, (uint64_t)1);              /* Stride */
+        UINT64ENCODE(w, (uint64_t)1);              /* Count */
+        UINT64ENCODE(w, (uint64_t)HSIZET_MAX - 1); /* Block */
+    }                                              /* end for */
+
+    ret = H5_bcursor_init(regular, sizeof(regular), &byte_cursor);
+    CHECK(ret, FAIL, "H5_bcursor_init");
+
+    H5E_BEGIN_TRY
+    {
+        ret = H5S_SELECT_DESERIALIZE(&space, &byte_cursor);
+    }
+    H5E_END_TRY
+    VERIFY(ret, FAIL, "H5S_SELECT_DESERIALIZE");
+    VERIFY(space, NULL, "H5S_SELECT_DESERIALIZE");
+
+    PASSED();
+} /* test_select_hyper_overflow() */
+
+/****************************************************************
+**
 **  test_select(): Main H5S selection testing routine.
 **
 ****************************************************************/
@@ -16414,6 +16591,9 @@ test_select(void H5_ATTR_UNUSED *params)
 
     /* Test serialization of a hyperslab selection on a scalar extent */
     test_select_hyper_serialize_scalar();
+
+    /* Test hyperslabs that would wrap around */
+    test_select_hyper_overflow();
 
 } /* test_select() */
 

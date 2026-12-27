@@ -148,6 +148,7 @@ static herr_t  H5S__fill_in_new_space(H5S_t *space1, H5S_seloper_t op, H5S_hyper
                                       H5S_t **result);
 static herr_t  H5S__generate_hyperslab(H5S_t *space, H5S_seloper_t op, const hsize_t start[],
                                        const hsize_t stride[], const hsize_t count[], const hsize_t block[]);
+static bool    H5S__hyper_dim_overflows(hsize_t start, hsize_t stride, hsize_t count, hsize_t block);
 static herr_t  H5S__set_regular_hyperslab(H5S_t *space, const hsize_t start[], const hsize_t *app_stride,
                                           const hsize_t app_count[], const hsize_t *app_block,
                                           const hsize_t *opt_stride, const hsize_t opt_count[],
@@ -3324,6 +3325,12 @@ H5S__hyper_is_valid(const H5S_t *space)
 
     /* Check each dimension */
     for (u = 0; u < space->extent.rank; u++) {
+        /* The bounds only say something about the selection if they are
+         * in order
+         */
+        if (low_bounds[u] > high_bounds[u])
+            HGOTO_DONE(false);
+
         /* Bounds check the selected point + offset against the extent */
         if (((hssize_t)low_bounds[u] + space->select.offset[u]) < 0)
             HGOTO_DONE(false);
@@ -4544,8 +4551,12 @@ H5S__hyper_deserialize(H5S_t **space, H5_bcursor_t *byte_cursor)
             } /* end switch */
 
             /* Change the ending points into blocks */
-            for (tblock = block, tstart = start, tend = end, v = 0; v < rank; v++, tstart++, tend++, tblock++)
+            for (tblock = block, tstart = start, tend = end, v = 0; v < rank;
+                 v++, tstart++, tend++, tblock++) {
+                if (*tend < *tstart)
+                    HGOTO_ERROR(H5E_DATASPACE, H5E_BADVALUE, FAIL, "hyperslab block ends before it starts");
                 *tblock = (*tend - *tstart) + 1;
+            }
 
             /* Select or add the hyperslab to the current selection */
             if ((ret_value = H5S_select_hyperslab(tmp_space, (u == 0 ? H5S_SELECT_SET : H5S_SELECT_OR), start,
@@ -9697,6 +9708,55 @@ done:
 } /* end H5S__generate_hyperslab() */
 
 /*-------------------------------------------------------------------------
+ * Function:    H5S__hyper_dim_overflows
+ *
+ * Purpose:     Check whether the coordinate of the last element selected
+ *              by a hyperslab in one dimension, which is
+ *
+ *                  start + stride * (count - 1) + (block - 1)
+ *
+ *              is too large to be represented.  If it is, the bounds
+ *              and the number of elements of the selection would wrap
+ *              around, and the selection would appear to cover a
+ *              different region than the one it describes.
+ *
+ *              Count and block must be non-zero.  An unlimited count or
+ *              block is skipped, as the selection is clipped to an
+ *              extent before it's used.
+ *
+ * Return:      true if the coordinate overflows, false if not
+ *
+ *-------------------------------------------------------------------------
+ */
+static bool
+H5S__hyper_dim_overflows(hsize_t start, hsize_t stride, hsize_t count, hsize_t block)
+{
+    hsize_t last;              /* Offset of last selected element from start */
+    bool    ret_value = false; /* Return value */
+
+    FUNC_ENTER_PACKAGE_NOERR
+
+    assert(count > 0);
+    assert(block > 0);
+
+    if (block != H5S_UNLIMITED) {
+        last = block - 1;
+
+        if (count != H5S_UNLIMITED && count > 1) {
+            if (stride > (HSIZET_MAX - last) / (count - 1))
+                HGOTO_DONE(true);
+            last += stride * (count - 1);
+        } /* end if */
+
+        if (start > HSIZET_MAX - last)
+            HGOTO_DONE(true);
+    } /* end if */
+
+done:
+    FUNC_LEAVE_NOAPI(ret_value)
+} /* end H5S__hyper_dim_overflows() */
+
+/*-------------------------------------------------------------------------
  * Function:    H5S__set_regular_hyperslab
  *
  * Purpose:    Set a regular hyperslab
@@ -10100,7 +10160,12 @@ H5S_select_hyperslab(H5S_t *space, H5S_seloper_t op, const hsize_t start[], cons
                 unlim_dim = (int)u;
             } /* end else */
         }     /* end if */
-    }         /* end for */
+
+        /* Check that the selection doesn't wrap around in this dimension */
+        if (H5S__hyper_dim_overflows(start[u], stride[u], count[u], block[u]))
+            HGOTO_ERROR(H5E_ARGS, H5E_BADRANGE, FAIL,
+                        "hyperslab extends past the largest possible coordinate");
+    } /* end for */
 
     /* Optimize hyperslab parameters to merge contiguous blocks, etc. */
     if (stride == H5S_hyper_ones_g && block == H5S_hyper_ones_g) {
@@ -10493,7 +10558,12 @@ H5S_combine_hyperslab(const H5S_t *old_space, H5S_seloper_t op, const hsize_t st
                     HGOTO_ERROR(H5E_ARGS, H5E_UNSUPPORTED, FAIL, "invalid selection operation");
             } /* end switch */
         }     /* end if */
-    }         /* end for */
+
+        /* Check that the selection doesn't wrap around in this dimension */
+        if (H5S__hyper_dim_overflows(start[u], stride[u], count[u], block[u]))
+            HGOTO_ERROR(H5E_ARGS, H5E_BADRANGE, FAIL,
+                        "hyperslab extends past the largest possible coordinate");
+    } /* end for */
 
     if (H5S_GET_SELECT_TYPE(old_space) == H5S_SEL_HYPERSLABS) {
         hsize_t *old_low_bounds; /* Pointer to old space's low & high bounds */
