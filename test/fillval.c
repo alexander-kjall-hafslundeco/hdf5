@@ -48,7 +48,11 @@ typedef struct {
 /* Crafted file (from gen_bad_fill.c) whose fill value message has a negative
  * size and no datatype. */
 #define FILE_BAD_FILL "bad_fill_value.h5"
-#define FILE_NAME_RAW "fillval.raw"
+
+/* Crafted file (from gen_bad_fill.c) whose fill value messages have a size
+ * that doesn't match the size of the dataset's datatype */
+#define FILE_BAD_FILL_SIZE "bad_fill_size.h5"
+#define FILE_NAME_RAW      "fillval.raw"
 
 /*-------------------------------------------------------------------------
  * Function:    create_compound_type
@@ -2410,6 +2414,113 @@ error:
 }
 
 /*-------------------------------------------------------------------------
+ * Function:    fill_size_err_cb / fill_size_error_found
+ *
+ * Purpose:     Check whether the current error stack holds the error for
+ *              a fill value whose size doesn't match the datatype.
+ *
+ * Return:      true if it does, false otherwise
+ *
+ *-------------------------------------------------------------------------
+ */
+static herr_t
+fill_size_err_cb(unsigned H5_ATTR_UNUSED n, const H5E_error2_t *err, void *op_data)
+{
+    if (err->desc && strstr(err->desc, "fill value size doesn't match dataset's datatype size"))
+        *(bool *)op_data = true;
+
+    return 0;
+}
+
+static bool
+fill_size_error_found(void)
+{
+    hid_t estack = H5I_INVALID_HID;
+    bool  found  = false;
+
+    if ((estack = H5Eget_current_stack()) < 0)
+        return false;
+    if (H5Ewalk2(estack, H5E_WALK_DOWNWARD, fill_size_err_cb, &found) < 0)
+        found = false;
+    H5Eclose_stack(estack);
+
+    return found;
+}
+
+/*-------------------------------------------------------------------------
+ * Function:    test_bad_fill_size
+ *
+ * Purpose:     Tests that a dataset can't be opened if the size of its
+ *              fill value doesn't match the size of its datatype.  The
+ *              fill value is used as an element of the datatype, so one
+ *              that is too small is read past its end when it's copied,
+ *              and one that is too large can be written past the end of
+ *              a chunk.
+ *
+ * Return:      Success:    0
+ *              Failure:    1
+ *
+ *-------------------------------------------------------------------------
+ */
+static int
+test_bad_fill_size(void)
+{
+    hid_t       file = H5I_INVALID_HID, dset = H5I_INVALID_HID;
+    bool        rejected;
+    unsigned    u;
+    const char *testfile = H5_get_srcdir_filename(FILE_BAD_FILL_SIZE);
+
+    static const char *const dset_names[2] = {"fill_too_small", "fill_too_large"};
+
+    TESTING("opening datasets with a fill value of the wrong size");
+
+    if ((file = H5Fopen(testfile, H5F_ACC_RDONLY, H5P_DEFAULT)) < 0) {
+        printf("    Could not open file %s. Try set $srcdir to point at the "
+               "source directory of test\n",
+               testfile);
+        goto error;
+    }
+
+    for (u = 0; u < 2; u++) {
+        rejected = false;
+        H5E_BEGIN_TRY
+        {
+            dset = H5Dopen2(file, dset_names[u], H5P_DEFAULT);
+            if (dset < 0)
+                rejected = fill_size_error_found();
+        }
+        H5E_END_TRY
+
+        if (dset >= 0) {
+            H5_FAILED();
+            printf("    Opening dataset \"%s\" should have failed.\n", dset_names[u]);
+            goto error;
+        }
+        if (!rejected) {
+            H5_FAILED();
+            printf("    Dataset \"%s\" wasn't rejected for its fill value size.\n", dset_names[u]);
+            goto error;
+        }
+    }
+
+    if (H5Fclose(file) < 0)
+        goto error;
+
+    PASSED();
+
+    return 0;
+
+error:
+    H5E_BEGIN_TRY
+    {
+        H5Dclose(dset);
+        H5Fclose(file);
+    }
+    H5E_END_TRY
+    return 1;
+}
+
+/*-------------------------------------------------------------------------
  * Function:    test_partalloc_cases
  *
  * Purpose:    Tests fill values read and write for datasets.
@@ -2757,6 +2868,7 @@ main(int argc, char *argv[])
             if (driver_is_default_compatible) {
                 nerrors += test_compatible();
                 nerrors += test_bad_fill_value();
+                nerrors += test_bad_fill_size();
             }
         } /* end if */
 

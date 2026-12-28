@@ -93,6 +93,115 @@ find_once(const unsigned char *buf, size_t len, const unsigned char *pat, size_t
     return found;
 }
 
+/*
+ * Generate an HDF5 file with fill value messages whose size doesn't match
+ * the size of the dataset's datatype, used by the test_bad_fill_size()
+ * regression test in fillval.c.
+ *
+ * The file holds two datasets with an explicit fill value and no storage
+ * allocated.  After the file is written, the 4-byte size field of each
+ * fill value message is patched:
+ *
+ * - "fill_too_small" has a 64-bit integer datatype, and the size of its
+ *   fill value is changed from 8 to 4.  Reading the dataset copies 8 bytes
+ *   for each element from the 4 byte fill value buffer.
+ *
+ * - "fill_too_large" has a 16-bit integer datatype and chunks of two
+ *   elements, and the size of its fill value is changed from 2 to 8.  The
+ *   message is padded to a multiple of 8 bytes in a version 1 object
+ *   header, so the larger value still fits within the message.  Writing
+ *   one element of a chunk copies the 8 byte fill value into the 4 byte
+ *   chunk buffer.
+ */
+#define BAD_FILL_SIZE_FILE       "bad_fill_size.h5"
+#define BAD_FILL_SIZE_DSET_SMALL "fill_too_small"
+#define BAD_FILL_SIZE_DSET_LARGE "fill_too_large"
+
+static int
+gen_bad_fill_size(void)
+{
+    hid_t          fapl = H5I_INVALID_HID, file = H5I_INVALID_HID, sid = H5I_INVALID_HID;
+    hid_t          dcpl = H5I_INVALID_HID, dset = H5I_INVALID_HID;
+    hsize_t        dims[1]  = {4};
+    hsize_t        chunk[1] = {2};
+    int64_t        fill64   = 0x1122334455667788;
+    int16_t        fill16   = 0x5a6b;
+    unsigned char *buf      = NULL;
+    size_t         len, off;
+
+    /* Anchors for the size fields: the "fill defined" byte (0x01), the 4-byte
+     * size, and the fill value that follows it, as in main() */
+    static const unsigned char anchor64[] = {0x01, 0x08, 0x00, 0x00, 0x00, 0x88, 0x77,
+                                             0x66, 0x55, 0x44, 0x33, 0x22, 0x11};
+    static const unsigned char anchor16[] = {0x01, 0x02, 0x00, 0x00, 0x00, 0x6b, 0x5a};
+
+    if ((fapl = H5Pcreate(H5P_FILE_ACCESS)) < 0)
+        TEST_ERROR;
+    /* Version 1 object headers have no checksum, and pad their messages */
+    if (H5Pset_libver_bounds(fapl, H5F_LIBVER_EARLIEST, H5F_LIBVER_V18) < 0)
+        TEST_ERROR;
+    if ((file = H5Fcreate(BAD_FILL_SIZE_FILE, H5F_ACC_TRUNC, H5P_DEFAULT, fapl)) < 0)
+        TEST_ERROR;
+    if ((sid = H5Screate_simple(1, dims, NULL)) < 0)
+        TEST_ERROR;
+
+    /* Contiguous dataset, storage is not allocated */
+    if ((dcpl = H5Pcreate(H5P_DATASET_CREATE)) < 0)
+        TEST_ERROR;
+    if (H5Pset_fill_value(dcpl, H5T_NATIVE_INT64, &fill64) < 0)
+        TEST_ERROR;
+    if ((dset = H5Dcreate2(file, BAD_FILL_SIZE_DSET_SMALL, H5T_STD_I64LE, sid, H5P_DEFAULT, dcpl,
+                           H5P_DEFAULT)) < 0)
+        TEST_ERROR;
+    if (H5Dclose(dset) < 0 || H5Pclose(dcpl) < 0)
+        TEST_ERROR;
+
+    /* Chunked dataset, no chunks are allocated */
+    if ((dcpl = H5Pcreate(H5P_DATASET_CREATE)) < 0)
+        TEST_ERROR;
+    if (H5Pset_chunk(dcpl, 1, chunk) < 0)
+        TEST_ERROR;
+    if (H5Pset_fill_value(dcpl, H5T_NATIVE_INT16, &fill16) < 0)
+        TEST_ERROR;
+    if ((dset = H5Dcreate2(file, BAD_FILL_SIZE_DSET_LARGE, H5T_STD_I16LE, sid, H5P_DEFAULT, dcpl,
+                           H5P_DEFAULT)) < 0)
+        TEST_ERROR;
+
+    if (H5Dclose(dset) < 0 || H5Pclose(dcpl) < 0 || H5Sclose(sid) < 0 || H5Fclose(file) < 0 ||
+        H5Pclose(fapl) < 0)
+        TEST_ERROR;
+
+    /* Patch the size fields, which start one byte past the "fill defined" byte */
+    if (NULL == (buf = slurp(BAD_FILL_SIZE_FILE, &len)))
+        TEST_ERROR;
+    if ((off = find_once(buf, len, anchor64, sizeof(anchor64))) == (size_t)-1)
+        TEST_ERROR;
+    buf[off + 1] = 0x04;
+    if ((off = find_once(buf, len, anchor16, sizeof(anchor16))) == (size_t)-1)
+        TEST_ERROR;
+    buf[off + 1] = 0x08;
+    if (spew(BAD_FILL_SIZE_FILE, buf, len) < 0)
+        TEST_ERROR;
+
+    free(buf);
+    printf("Generated %s\n", BAD_FILL_SIZE_FILE);
+    return 0;
+
+error:
+    free(buf);
+    H5E_BEGIN_TRY
+    {
+        H5Dclose(dset);
+        H5Pclose(dcpl);
+        H5Sclose(sid);
+        H5Fclose(file);
+        H5Pclose(fapl);
+    }
+    H5E_END_TRY
+    fprintf(stderr, "failed to generate %s\n", BAD_FILL_SIZE_FILE);
+    return -1;
+}
+
 int
 main(void)
 {
@@ -150,6 +259,10 @@ main(void)
 
     free(buf);
     printf("Generated %s\n", BAD_FILL_FILE);
+
+    if (gen_bad_fill_size() < 0)
+        return EXIT_FAILURE;
+
     return EXIT_SUCCESS;
 
 error:

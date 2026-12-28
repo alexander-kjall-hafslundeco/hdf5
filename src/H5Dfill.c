@@ -395,7 +395,10 @@ H5D__fill_init(H5D_fill_buf_info_t *fb_info, void *caller_fill_buf, H5MM_allocat
                 fb_info->elmts_per_buf = MIN(total_nelmts, MAX(1, (max_buf_size / fb_info->max_elmt_size)));
             else
                 fb_info->elmts_per_buf = max_buf_size / fb_info->max_elmt_size;
-            assert(fb_info->elmts_per_buf > 0);
+
+            /* The fill value is copied into the buffer at least once */
+            if (0 == fb_info->elmts_per_buf)
+                HGOTO_ERROR(H5E_DATASET, H5E_BADVALUE, FAIL, "fill value is larger than the fill buffer");
 
             /* Compute the buffer size to use */
             fb_info->fill_buf_size = MIN(max_buf_size, fb_info->elmts_per_buf * fb_info->max_elmt_size);

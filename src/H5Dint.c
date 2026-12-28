@@ -1837,32 +1837,15 @@ H5D__open_oid(H5D_t *dataset, hid_t dapl_id)
         (dataset->shared->layout.type == H5D_VIRTUAL && fill_prop->alloc_time == H5D_ALLOC_TIME_INCR))
         alloc_time_state = 1;
 
-    /* Check if there is a fill value, but no type yet */
-    if (fill_prop->buf != NULL && fill_prop->type == NULL) {
-        H5T_t *tmp_type; /* Temporary pointer to dataset's datatype */
-
-        /* Copy the dataset type into the fill value message */
-        if (NULL == (tmp_type = H5T_copy(dataset->shared->type, H5T_COPY_TRANSIENT)))
-            HGOTO_ERROR(H5E_DATASET, H5E_CANTCOPY, FAIL, "unable to copy dataset datatype for fill value");
-
-        /* Check if conversion is necessary on fill buffer, and if fill-value
-         * buffer is too small to hold the result.
-         */
-        if (!H5T_noop_conv(dataset->shared->type, tmp_type)) {
-            size_t bkg_size = MAX(H5T_GET_SIZE(tmp_type), H5T_GET_SIZE(dataset->shared->type));
-
-            assert(fill_prop->size >= 0);
-            if ((size_t)fill_prop->size < bkg_size) {
-                if (H5T_close_real(tmp_type) < 0)
-                    HDONE_ERROR(H5E_DATASET, H5E_CANTFREE, FAIL, "Can't free temporary datatype");
-                HGOTO_ERROR(H5E_DATASET, H5E_BADVALUE, FAIL,
-                            "fill value size doesn't match dataset's datatype size");
-            }
-        }
-
-        if (H5T_close_real(tmp_type) < 0)
-            HGOTO_ERROR(H5E_DATASET, H5E_CANTFREE, FAIL, "Can't free temporary datatype");
-    }
+    /* Check if there is a fill value, but no type yet.  The fill value is
+     * then stored with the dataset's datatype, and is used as an element of
+     * that type, so it must have the size of the datatype.  The size comes
+     * from the fill value message, which knows nothing about the datatype.
+     */
+    if (fill_prop->buf != NULL && fill_prop->type == NULL)
+        if (fill_prop->size < 0 || (size_t)fill_prop->size != H5T_GET_SIZE(dataset->shared->type))
+            HGOTO_ERROR(H5E_DATASET, H5E_BADVALUE, FAIL,
+                        "fill value size doesn't match dataset's datatype size");
 
     /* Set revised fill value properties, if they are different from the defaults */
     if (H5P_fill_value_cmp(&H5D_def_dset.dcpl_cache.fill, fill_prop, sizeof(H5O_fill_t))) {
